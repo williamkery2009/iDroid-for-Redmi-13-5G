@@ -269,31 +269,51 @@ final class Gpu {
                 File f = new File(to, e.getName().substring(BUNDLE.length()));
                 if (!f.getCanonicalPath().startsWith(to.getCanonicalPath() + File.separator)) continue;
                 f.getParentFile().mkdirs();
-                try (InputStream in = apk.getInputStream(e)) {
-                    byte[] bytes = readAll(in);
-                    if (f.exists() && f.length() == bytes.length && java.util.Arrays.equals(bytes, readAll(f))) continue;
-                    // A new file, not the old one written over: a process that has it mapped keeps its own.
-                    File fresh = new File(f.getPath() + ".new");
-                    try (OutputStream out = new FileOutputStream(fresh)) {
-                        out.write(bytes);
+                // Compare and copy in bounded chunks rather than allocating entire
+                // Metal binaries twice on the Java heap.
+                if (f.isFile() && f.length() == e.getSize()) {
+                    try (InputStream in = apk.getInputStream(e);
+                         InputStream existing = new java.io.FileInputStream(f)) {
+                        if (sameContents(in, existing)) continue;
+                    }
+                }
+                File fresh = new File(f.getPath() + ".new");
+                try {
+                    try (InputStream in = apk.getInputStream(e);
+                         OutputStream out = new FileOutputStream(fresh)) {
+                        byte[] buf = new byte[65536];
+                        for (int n; (n = in.read(buf)) != -1; ) out.write(buf, 0, n);
                     }
                     if (!fresh.renameTo(f)) throw new IOException("cannot put " + f + " in place");
+                } finally {
+                    if (fresh.exists()) fresh.delete();
                 }
             }
         }
     }
 
-    private static byte[] readAll(InputStream in) throws IOException {
-        java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
-        byte[] buf = new byte[65536];
-        for (int n; (n = in.read(buf)) > 0; ) all.write(buf, 0, n);
-        return all.toByteArray();
+    private static boolean sameContents(InputStream a, InputStream b) throws IOException {
+        byte[] x = new byte[65536], y = new byte[65536];
+        while (true) {
+            int n = readChunk(a, x), m = readChunk(b, y);
+            if (n != m) return false;
+            if (n == 0) return true;
+            for (int i = 0; i < n; i++) if (x[i] != y[i]) return false;
+        }
     }
 
-    private static byte[] readAll(File f) throws IOException {
-        try (InputStream in = new java.io.FileInputStream(f)) {
-            return readAll(in);
+    private static int readChunk(InputStream in, byte[] buf) throws IOException {
+        int total = 0;
+        while (total < buf.length) {
+            int n = in.read(buf, total, buf.length - total);
+            if (n < 0) break;
+            if (n == 0) {
+                int one = in.read();
+                if (one < 0) break;
+                buf[total++] = (byte) one;
+            } else total += n;
         }
+        return total;
     }
 
     /** Whether `log`, from byte `from` on (its first 64 KiB of that), says `what`. */
