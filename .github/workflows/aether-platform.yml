@@ -47,3 +47,44 @@ jobs:
       - uses: actions/checkout@v4
       - name: Compile complete customised platform
         run: bash platform/build.sh "$HOME/aether-platform-source"
+  hosted-capacity-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Measure available build resources
+        run: |
+          df -h
+          free -h
+          nproc
+          bash -n platform/build.sh
+          available=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}')
+          if [ "$available" -lt 419430400 ]; then
+            echo "::notice::Standard hosted runner has insufficient disk for a complete LineageOS source build."
+          fi
+  hosted-full-platform:
+    if: ${{ github.event_name == 'workflow_dispatch' && vars.AETHER_LARGE_RUNNER != '' }}
+    runs-on: ${{ vars.AETHER_LARGE_RUNNER }}
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git git-lfs gnupg gperf lib32readline-dev lib32z1-dev libelf-dev liblz4-tool libncurses-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev repo
+      - name: Compile platform
+        env:
+          SYNC_JOBS: '12'
+          BUILD_JOBS: '16'
+        run: |
+          git config --global user.name "Aether CI"
+          git config --global user.email "aether-ci@users.noreply.github.com"
+          git lfs install
+          bash platform/build.sh "$HOME/aether-platform-source"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AetherOS-platform-image
+          path: |
+            ~/aether-platform-source/out/target/product/emu64a/*.zip
+            platform/source-lock.xml
+          if-no-files-found: error
