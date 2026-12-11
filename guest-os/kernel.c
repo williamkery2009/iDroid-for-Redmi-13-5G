@@ -18,6 +18,49 @@ static void *alloc(size_t n){if(n>sizeof(heap)-used)return 0;n=(n+15)&~(size_t)1
 struct file {char name[24];char data[256];};
 static struct file *files;
 static unsigned count;
+// QEMU virt with the project's fixed 128 MiB RAM configuration.
+// Reserve the first 16 MiB (firmware, kernel, stack and boot metadata).
+#define PAGE_SIZE 4096UL
+#define PAGE_BASE 0x41000000UL
+#define PAGE_COUNT 28672U
+static unsigned char page_map[PAGE_COUNT/8];
+static unsigned free_pages=PAGE_COUNT;
+static unsigned page_hint;
+static int page_used(unsigned i){return (page_map[i/8]>>(i%8))&1;}
+static void *page_alloc(void){
+ if(!free_pages)return 0;
+ for(unsigned k=0;k<PAGE_COUNT;k++){
+  unsigned i=(page_hint+k)%PAGE_COUNT;
+  if(!page_used(i)){
+   page_map[i/8]|=(unsigned char)(1u<<(i%8));free_pages--;page_hint=(i+1)%PAGE_COUNT;
+   unsigned char *p=(unsigned char *)(PAGE_BASE+(uintptr_t)i*PAGE_SIZE);
+   for(unsigned j=0;j<PAGE_SIZE;j++)p[j]=0;
+   return p;
+  }
+ }
+ return 0;
+}
+static int page_free(void *p){
+ uintptr_t a=(uintptr_t)p;
+ if(a<PAGE_BASE||a>=PAGE_BASE+PAGE_COUNT*PAGE_SIZE||(a-PAGE_BASE)%PAGE_SIZE)return 0;
+ unsigned i=(unsigned)((a-PAGE_BASE)/PAGE_SIZE);
+ if(!page_used(i))return 0;
+ page_map[i/8]&=(unsigned char)~(1u<<(i%8));free_pages++;page_hint=i;return 1;
+}
+static void page_test(void){
+ unsigned before=free_pages;
+ unsigned char *a=page_alloc(),*b=page_alloc();
+ int ok=a&&b&&a!=b;
+ if(ok){a[0]=42;a[PAGE_SIZE-1]=17;ok=b[0]==0&&a[0]==42&&a[PAGE_SIZE-1]==17;}
+ if(a){if(!page_free(a))ok=0;if(page_free(a))ok=0;}
+ if(b&&!page_free(b))ok=0;
+ unsigned char *c=page_alloc();
+ if(!c)ok=0;
+ else{for(unsigned j=0;j<PAGE_SIZE;j++)if(c[j])ok=0;if(!page_free(c))ok=0;}
+ if(free_pages!=before)ok=0;
+ print(ok?"PAGE_TEST_OK\n":"PAGE_TEST_FAILED\n");
+}
+
 #define MAX_TASKS 8
 struct task { unsigned id; unsigned active; uint64_t interval,next,runs; };
 static struct task tasks[MAX_TASKS];
@@ -66,8 +109,8 @@ static void write_file(const char *s){
  copy(files[i].data,s,256);print("saved in RAM\n");
 }
 static void command(char *s){
- if(equal(s,"help"))print("help | about | uptime | mem | ls | write NAME TEXT | cat NAME | rm NAME | spawn MS | ps | kill ID | clear\n");
- else if(equal(s,"about"))print("AetherOS guest kernel 0.2 / AArch64 / QEMU virt / freestanding\n");
+ if(equal(s,"help"))print("help | about | uptime | mem | ls | write NAME TEXT | cat NAME | rm NAME | spawn MS | ps | kill ID | pages | pagetest | clear\n");
+ else if(equal(s,"about"))print("AetherOS guest kernel 0.3 / AArch64 / QEMU virt / freestanding\n");
  else if(equal(s,"uptime")){uint64_t f=frequency();number(f?(ticks()-start)/f:0);print(" seconds\n");}
  else if(equal(s,"mem")){print("kernel arena used: ");number(used);print(" / 65536 bytes\n");}
  else if(equal(s,"ls")){for(unsigned i=0;i<count;i++){print(files[i].name);print("\n");}}
@@ -77,6 +120,8 @@ static void command(char *s){
  else if(starts(s,"spawn "))spawn(s+6);
  else if(equal(s,"ps"))ps();
  else if(starts(s,"kill "))kill_task(s+5);
+ else if(equal(s,"pages")){print("free physical pages: ");number(free_pages);print(" / ");number(PAGE_COUNT);print("\n");}
+ else if(equal(s,"pagetest"))page_test();
  else if(equal(s,"clear"))print("\033[2J\033[H");
  else if(*s)print("unknown command\n");
 }
