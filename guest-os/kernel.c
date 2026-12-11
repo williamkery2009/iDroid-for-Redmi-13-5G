@@ -18,6 +18,46 @@ static void *alloc(size_t n){if(n>sizeof(heap)-used)return 0;n=(n+15)&~(size_t)1
 struct file {char name[24];char data[256];};
 static struct file *files;
 static unsigned count;
+#define MAX_TASKS 8
+struct task { unsigned id; unsigned active; uint64_t interval,next,runs; };
+static struct task tasks[MAX_TASKS];
+static unsigned next_id=1;
+static unsigned cursor;
+static uint64_t parse_unsigned(const char *s){
+ uint64_t v=0;if(!*s)return 0;
+ while(*s){if(*s<'0'||*s>'9'||v>1000000)return 0;v=v*10+(unsigned)(*s++-'0');}return v;
+}
+static void schedule(void){
+ uint64_t now=ticks();
+ for(unsigned i=0;i<MAX_TASKS;i++){
+  unsigned slot=(cursor+i)%MAX_TASKS;struct task *t=&tasks[slot];
+  if(t->active&&now>=t->next){t->runs++;t->next=now+t->interval;cursor=(slot+1)%MAX_TASKS;return;}
+ }
+}
+static void spawn(const char *s){
+ uint64_t ms=parse_unsigned(s);if(ms<10||ms>60000){print("usage: spawn MILLISECONDS (10..60000)\n");return;}
+ for(unsigned i=0;i<MAX_TASKS;i++){if(!tasks[i].active){
+  tasks[i]=(struct task){.id=next_id++,.active=1,.interval=frequency()*ms/1000,.next=ticks(),.runs=0};
+  print("task ");number(tasks[i].id);print(" started\n");return;
+ }}
+ print("task table full\n");
+}
+static void ps(void){
+ print("ID  RUNS\n");
+ for(unsigned i=0;i<MAX_TASKS;i++)if(tasks[i].active){number(tasks[i].id);print("   ");number(tasks[i].runs);print("\n");}
+}
+static void kill_task(const char *s){
+ uint64_t id=parse_unsigned(s);
+ for(unsigned i=0;i<MAX_TASKS;i++)if(tasks[i].active&&tasks[i].id==id){tasks[i].active=0;print("task stopped\n");return;}
+ print("task not found\n");
+}
+static void remove_file(const char *name){
+ for(unsigned i=0;i<count;i++)if(equal(files[i].name,name)){
+  --count;if(i!=count){copy(files[i].name,files[count].name,24);copy(files[i].data,files[count].data,256);}
+  print("removed\n");return;
+ }
+ print("not found\n");
+}
 static void write_file(const char *s){
  char name[24];unsigned n=0;while(*s&&*s!=' '&&n<23)name[n++]=*s++;name[n]=0;
  if(!n||*s!=' '){print("usage: write NAME TEXT\n");return;}s++;
@@ -26,13 +66,17 @@ static void write_file(const char *s){
  copy(files[i].data,s,256);print("saved in RAM\n");
 }
 static void command(char *s){
- if(equal(s,"help"))print("help | about | uptime | mem | ls | write NAME TEXT | cat NAME | clear\n");
- else if(equal(s,"about"))print("AetherOS guest kernel 0.1 / AArch64 / QEMU virt / freestanding\n");
+ if(equal(s,"help"))print("help | about | uptime | mem | ls | write NAME TEXT | cat NAME | rm NAME | spawn MS | ps | kill ID | clear\n");
+ else if(equal(s,"about"))print("AetherOS guest kernel 0.2 / AArch64 / QEMU virt / freestanding\n");
  else if(equal(s,"uptime")){uint64_t f=frequency();number(f?(ticks()-start)/f:0);print(" seconds\n");}
  else if(equal(s,"mem")){print("kernel arena used: ");number(used);print(" / 65536 bytes\n");}
  else if(equal(s,"ls")){for(unsigned i=0;i<count;i++){print(files[i].name);print("\n");}}
  else if(starts(s,"write "))write_file(s+6);
  else if(starts(s,"cat ")){unsigned i=0;while(i<count&&!equal(files[i].name,s+4))i++;if(i==count)print("not found\n");else{print(files[i].data);print("\n");}}
+ else if(starts(s,"rm "))remove_file(s+3);
+ else if(starts(s,"spawn "))spawn(s+6);
+ else if(equal(s,"ps"))ps();
+ else if(starts(s,"kill "))kill_task(s+5);
  else if(equal(s,"clear"))print("\033[2J\033[H");
  else if(*s)print("unknown command\n");
 }
@@ -42,7 +86,7 @@ void kernel_main(void){
  write_file("welcome AetherOS guest kernel");
  print("AETHER_BOOT_OK\nAetherOS | independent ARM64 guest\nType help. RAM files are volatile.\naether> ");
  char line[320];unsigned n=0;
- for(;;){int c=getc();if(c<0){__asm__ volatile("yield");continue;}
+ for(;;){schedule();int c=getc();if(c<0){__asm__ volatile("yield");continue;}
  if(c=='\r'||c=='\n'){print("\n");line[n]=0;command(line);n=0;print("aether> ");}
  else if(c==8||c==127){if(n){n--;print("\b \b");}}
  else if(c>=32&&c<127&&n+1<sizeof(line)){line[n++]=(char)c;putc((char)c);}
