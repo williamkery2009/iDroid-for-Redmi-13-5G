@@ -149,6 +149,12 @@ final class Gpu {
         boolean carried = new File(libs, TURNIP).exists() && new File(libs, SHIM).exists();
         boolean last = carried && home != null
                 && Kernel.lines(new File(home, DRIVER)).equals(java.util.Arrays.asList("turnip", stamp(c)));
+        // Explicit driver preference for controlled Adreno A/B testing. Never
+        // bypass the host's Vulkan feature checks or remove its fallback.
+        File settings = home != null ? home : Kernel.home(c);
+        List<String> preference = Kernel.lines(new File(settings, "gpu-preferred-driver"));
+        if (carried && preference.equals(Collections.singletonList("turnip"))) last = true;
+        else if (preference.equals(Collections.singletonList("system"))) last = false;
         List<Boolean> order = new ArrayList<>();
         order.add(last);
         if (carried) order.add(!last);
