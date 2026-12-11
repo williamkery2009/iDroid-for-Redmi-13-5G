@@ -258,6 +258,15 @@ final class Gpu {
         if (!new File(Kernel.home(c), "gpu-high-refresh").exists()) {
             target = Math.min(target, 60);
         }
+        // Boot-time thermal/power policy only; do not override a deliberate A/B test.
+        if (!new File(Kernel.home(c), "gpu-high-refresh").exists()) {
+            android.os.PowerManager power = c.getSystemService(android.os.PowerManager.class);
+            if (power != null && (power.isPowerSaveMode()
+                    || (android.os.Build.VERSION.SDK_INT >= 29
+                    && power.getCurrentThermalStatus() >= android.os.PowerManager.THERMAL_STATUS_SEVERE))) {
+                target = Math.min(target, 30);
+            }
+        }
         if (target > 0) Collections.addAll(o, "--refresh", String.valueOf(target));
         return o;
     }
