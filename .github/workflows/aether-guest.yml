@@ -1,0 +1,30 @@
+name: AetherOS independent guest
+on:
+  push:
+    branches: [aether-kernel]
+    paths: ['guest-os/**', '.github/workflows/aether-guest.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  boot-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: guest-os
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross compiler and emulator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu qemu-system-arm
+      - name: Build independent guest
+        run: make
+      - name: Boot and test guest
+        run: python3 test.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AetherOS-ARM64-guest
+          path: guest-os/out/aether.elf
+          if-no-files-found: error
