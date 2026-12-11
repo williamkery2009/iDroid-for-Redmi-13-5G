@@ -1,0 +1,119 @@
+name: Redmi native build verification
+on:
+  push:
+    branches: [redmi-performance]
+    paths:
+      - 'app/**'
+      - 'kernel/**'
+      - 'gpu/**'
+      - 'scripts/**'
+      - 'guest/**'
+      - 'tools/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/redmi-native.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: redmi-native-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  android-kernel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: android-actions/setup-android@v3
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/fwprep/go.mod
+          cache-dependency-path: tools/fwprep/go.sum
+      - name: Install NDK and build tools
+        run: |
+          sdkmanager 'ndk;29.0.14206865' 'platforms;android-36' 'build-tools;36.0.0'
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      - name: Compile kernel and firmware preparation tool
+        run: |
+          bash scripts/build.sh
+          bash scripts/build-fwprep.sh android
+          test -s build/android/ikernel
+          test -s build/android/fwprep
+      - name: Compile Android Java sources
+        run: |
+          mkdir -p build/ci/gen build/ci/classes
+          BT="$ANDROID_HOME/build-tools/36.0.0"
+          JAR="$ANDROID_HOME/platforms/android-36/android.jar"
+          "$BT/aapt2" compile --dir app/res -o build/ci/res.zip
+          "$BT/aapt2" link -o build/ci/base.apk -I "$JAR" --manifest app/AndroidManifest.xml --java build/ci/gen build/ci/res.zip
+          javac --release 8 -cp "$JAR" -d build/ci/classes $(find app/src build/ci/gen -name '*.java')
+  full-build:
+    runs-on: macos-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify iOS SDK requirement
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          python3 -c 'import subprocess; v=subprocess.check_output(["xcrun","--sdk","iphoneos","--show-sdk-version"],text=True).strip(); assert int(v.split(".")[0]) >= 27, "Requires iOS SDK 27 or newer; select an appropriate Xcode runner"'
+      - uses: android-actions/setup-android@v3
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/fwprep/go.mod
+          cache-dependency-path: tools/fwprep/go.sum
+      - name: Install native dependencies
+        run: |
+          brew install ninja meson flex bison glslang pkg-config coreutils
+          echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/idroid-venv"
+          "$RUNNER_TEMP/idroid-venv/bin/pip" install meson mako packaging pyyaml
+          echo "$RUNNER_TEMP/idroid-venv/bin" >> "$GITHUB_PATH"
+          sdkmanager 'ndk;29.0.14206865' 'platforms;android-36' 'build-tools;36.0.0'
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      - name: Fetch pinned GPU sources
+        run: bash scripts/gpu-sources.sh
+      - name: Build hardware rendering and Turnip
+        run: |
+          cd work/src/reims-vgpu
+          rustup target add aarch64-linux-android
+          cd ../../..
+          bash scripts/build-gpu.sh lib bundle host driver
+      - name: Build guest components and APK
+        run: |
+          bash scripts/build.sh
+          bash scripts/build-audio.sh
+          bash scripts/build-dns.sh
+          bash scripts/build-installer.sh
+          bash scripts/build-apk.sh
+          APK=build/apk/idroid.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$APK"
+          unzip -Z1 "$APK" > build/apk/contents.txt
+          for f in libikernel.so libfwprep.so libgpuhost.so libreims_vgpu.so libreims_vgpu_compile.so libvulkan_freedreno.so libidroid_vulkan.so; do
+            grep -Fx "lib/arm64-v8a/$f" build/apk/contents.txt
+          done
+          grep -Fx assets/gpu/reims-graphics.bundle/reims-graphics build/apk/contents.txt
+          grep -Fx assets/audio/iDroidAudio.driver/iDroidAudio build/apk/contents.txt
+          grep -Fx assets/daemons/idroid-dns build/apk/contents.txt
+          grep -Fx assets/daemons/idroid-installd build/apk/contents.txt
+      # Do not distribute the modified APK until fork branding and identity are changed.
+      - name: Upload build diagnostics only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: redmi-build-diagnostics
+          path: |
+            build/gpu/**/*.log
+            build/apk/contents.txt
+          if-no-files-found: ignore
