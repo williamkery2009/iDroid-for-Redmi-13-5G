@@ -1,0 +1,91 @@
+name: Aether guest image integration
+on:
+  push:
+    branches: [aether-platform]
+    paths: ['platform/guest-home.xml', 'aether/src/**', '.github/workflows/aether-image.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install image and Android build tools
+        run: |
+          set -eu
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          MANAGER="$(find "$SDK/cmdline-tools" -name sdkmanager -type f | sort | tail -1)"
+          test -n "$MANAGER"
+          (yes || true) | "$MANAGER" --licenses >/dev/null
+          "$MANAGER" 'platforms;android-36' 'build-tools;36.0.0' 'system-images;android-36;default;arm64-v8a'
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y e2fsprogs android-sdk-libsparse-utils
+      - name: Build guest Home application
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/36.0.0"
+          JAR="$ANDROID_HOME/platforms/android-36/android.jar"
+          mkdir -p work/classes work/dex out
+          "$BT/aapt2" link -I "$JAR" --manifest platform/guest-home.xml --version-code 101 --version-name 1.0-guest -o work/base.apk
+          javac --release 8 -cp "$JAR" -d work/classes $(find aether/src -name '*.java')
+          "$BT/d8" --lib "$JAR" --min-api 26 --output work/dex $(find work/classes -name '*.class')
+          (cd work/dex && zip -q -j ../base.apk classes.dex)
+          "$BT/zipalign" -f 4 work/base.apk work/aligned.apk
+          keytool -genkeypair -keystore work/guest.keystore -storepass android -keypass android -alias guest -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Aether Guest Test"
+          "$BT/apksigner" sign --ks work/guest.keystore --ks-pass pass:android --key-pass pass:android --out work/AetherHome.apk work/aligned.apk
+          "$BT/apksigner" verify work/AetherHome.apk
+      - name: Inspect and modify guest system partition
+        run: |
+          set -euo pipefail
+          IMAGE="$ANDROID_HOME/system-images/android-36/default/arm64-v8a"
+          python3 -c 'import sys; print(open(sys.argv[1],"rb").read(4).hex())' "$IMAGE/system.img" > work/magic
+          if grep -qx 3aff26ed work/magic; then
+            simg2img "$IMAGE/system.img" work/system.raw
+          else
+            cp --sparse=always "$IMAGE/system.img" work/system.raw
+          fi
+          file work/system.raw
+          dumpe2fs -h work/system.raw > out/filesystem-before.txt
+          # Grow first to provide space for unsharing and inserting the launcher.
+          truncate -s +512M work/system.raw
+          set +e
+          e2fsck -fy -E unshare_blocks work/system.raw
+          rc=$?
+          set -e
+          test "$rc" -le 1
+          resize2fs work/system.raw
+          if debugfs -R 'stat /system/app' work/system.raw 2>&1 | grep -q 'Type: directory'; then
+            APP=/system/app/AetherHome
+          elif debugfs -R 'stat /app' work/system.raw 2>&1 | grep -q 'Type: directory'; then
+            APP=/app/AetherHome
+          else
+            echo "Unsupported system filesystem layout"; exit 1
+          fi
+          printf 'mkdir %s\nwrite work/AetherHome.apk %s/AetherHome.apk\nset_inode_field %s mode 040755\nset_inode_field %s/AetherHome.apk mode 0100644\nea_set %s security.selinux u:object_r:system_file:s0\nea_set %s/AetherHome.apk security.selinux u:object_r:system_file:s0\n' "$APP" "$APP" "$APP" "$APP" "$APP" "$APP" > work/debugfs.cmd
+          debugfs -w -f work/debugfs.cmd work/system.raw
+          debugfs -R "dump $APP/AetherHome.apk work/extracted.apk" work/system.raw
+          cmp work/AetherHome.apk work/extracted.apk
+          debugfs -R "stat $APP/AetherHome.apk" work/system.raw > out/launcher-inode.txt
+          e2fsck -fn work/system.raw
+          # Export a local reconstruction delta only; keep original SDK files on their licensed installation.
+          sudo apt-get install -y xdelta3
+          xdelta3 -e -s "$IMAGE/system.img" work/system.raw out/system.xdelta
+          sha256sum "$IMAGE/system.img" | awk '{print $1}' > out/base-system.sha256
+          sha256sum work/system.raw | awk '{print $1}' > out/modified-system.sha256
+          xdelta3 -d -s "$IMAGE/system.img" out/system.xdelta work/reconstructed.raw
+          cmp work/system.raw work/reconstructed.raw
+          cp work/AetherHome.apk out/
+          cp "$IMAGE/source.properties" out/
+          printf '%s\n' 'Reconstruct using xdelta3 -d -s ORIGINAL_SYSTEM_IMG system.xdelta system.img. Verify SHA256. This is an experimental modified AOSP system partition, not a boot-tested image. Keep the original matching vendor, kernel and ramdisk. Do not flash a phone. Verified boot and emulator compatibility require separate validation.' > out/README.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aether-guest-system-integration
+          path: out/
+          if-no-files-found: error
