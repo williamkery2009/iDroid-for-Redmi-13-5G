@@ -245,11 +245,18 @@ final class Gpu {
                 "--guest-env", "RB_DISABLE_GPU=1",
                 "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1",
                 "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
-        // iOS draws as often as this screen refreshes at its fastest.
+        // Select the guest refresh target independently of Android display settings.
         float fastest = 0;
         Display d = c.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
         if (d != null) for (Display.Mode m : d.getSupportedModes()) fastest = Math.max(fastest, m.getRefreshRate());
-        if (Math.round(fastest) > 60) Collections.addAll(o, "--refresh", String.valueOf(Math.round(fastest)));
+        // Redmi performance experiment: avoid requesting 120 guest frames per second
+        // on the budget GPU. Keep the display's own refresh settings untouched.
+        // A marker permits the original high-refresh behavior for A/B tests.
+        int target = Math.round(fastest);
+        if (!new File(Kernel.home(c), "gpu-high-refresh").exists()) {
+            target = Math.min(target, 60);
+        }
+        if (target > 0) Collections.addAll(o, "--refresh", String.valueOf(target));
         return o;
     }
 
