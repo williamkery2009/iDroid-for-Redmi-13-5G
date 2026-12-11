@@ -1,0 +1,49 @@
+name: Aether platform image preparation
+on:
+  push:
+    branches: [aether-platform]
+    paths: ['platform/**', '.github/workflows/aether-platform.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate build scripts and product definitions
+        run: |
+          bash -n platform/build.sh
+          test -s platform/product/AndroidProducts.mk
+          test -s platform/product/aether_arm64.mk
+      - name: Obtain official AOSP ARM64 reference image
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          MANAGER="$(find "$SDK/cmdline-tools" -name sdkmanager -type f | sort | tail -1)"
+          test -n "$MANAGER"
+          (yes || true) | "$MANAGER" --licenses >/dev/null
+          "$MANAGER" 'system-images;android-36;default;arm64-v8a'
+          IMAGE="$SDK/system-images/android-36/default/arm64-v8a"
+          test -s "$IMAGE/system.img"
+          test -s "$IMAGE/ramdisk.img"
+          test -s "$IMAGE/vendor.img"
+          mkdir -p out
+          (cd "$IMAGE" && find . -maxdepth 1 -type f -printf '%f %s bytes\n' | sort) > out/image-inventory.txt
+          (cd "$IMAGE" && find . -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum) > out/SHA256SUMS
+          printf '%s\n' 'Official Android 16 AOSP ARM64 reference system; not a customised AetherOS build.' > out/README.txt
+          cat out/image-inventory.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ARM64-reference-image-verification
+          path: out/
+          if-no-files-found: error
+  full-platform:
+    if: ${{ vars.AETHER_SELF_HOSTED_READY == 'true' }}
+    runs-on: [self-hosted, linux, x64, aether-platform]
+    timeout-minutes: 1440
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile complete customised platform
+        run: bash platform/build.sh "$HOME/aether-platform-source"
