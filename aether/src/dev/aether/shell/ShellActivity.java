@@ -21,6 +21,11 @@ public final class ShellActivity extends Activity {
     private final HashMap<String,String> calculatorState=new HashMap<>();
     private String wallpaper="Ocean";
     private boolean reducedMotion;
+    private float touchX,touchY;
+    private boolean edgeGesture;
+    private LinearLayout dock;
+    private android.view.VelocityTracker velocity;
+    private final android.view.animation.Interpolator ease=new android.view.animation.PathInterpolator(.2f,.8f,.2f,1f);
     private long timerEnd;
     private TextView timerLabel;
     private final Runnable timerTick=new Runnable(){public void run(){
@@ -43,17 +48,31 @@ public final class ShellActivity extends Activity {
     private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(1);return l;}
     private LinearLayout row(){LinearLayout l=new LinearLayout(this);l.setOrientation(0);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
     private void gap(LinearLayout l,int h){l.addView(new View(this),new LinearLayout.LayoutParams(1,dp(h)));}
+    private void tactile(View v){
+        v.setOnTouchListener((view,event)->{
+            int a=event.getActionMasked();
+            if(!reducedMotion && (a==MotionEvent.ACTION_DOWN||a==MotionEvent.ACTION_UP||a==MotionEvent.ACTION_CANCEL)){
+                float scale=a==MotionEvent.ACTION_DOWN?.95f:1f;
+                view.animate().cancel();view.animate().scaleX(scale).scaleY(scale).setDuration(110).setInterpolator(ease).start();
+            }
+            return false;
+        });
+    }
+    private GradientDrawable glass(int radius){
+        GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,dark?new int[]{0x705f789e,0x30313c58}:new int[]{0xeaffffff,0x90c3d4ef});
+        d.setCornerRadius(dp(radius));d.setStroke(dp(1),dark?0x38ffffff:0x90ffffff);return d;
+    }
     private TextView button(String label,Runnable action){
-        TextView t=text(label,15); t.setGravity(Gravity.CENTER);t.setPadding(dp(12),dp(12),dp(12),dp(12));t.setBackground(rounded(panel(),22));t.setOnClickListener(v->action.run());return t;
+        TextView t=text(label,15); t.setGravity(Gravity.CENTER);t.setPadding(dp(12),dp(12),dp(12),dp(12));t.setBackground(glass(22));t.setOnClickListener(v->action.run());tactile(t);return t;
     }
     private void tile(LinearLayout r,String symbol,String label,Runnable action){
         LinearLayout c=column();c.setGravity(Gravity.CENTER);
         TextView icon=text(symbol,30);icon.setGravity(Gravity.CENTER);
-        icon.setBackground(rounded(dark?0xff263e62:0xffd1e0ff,21));
+        icon.setBackground(iconBackground(label));
         c.addView(icon,new LinearLayout.LayoutParams(dp(62),dp(62)));
         TextView name=text(label,12);name.setGravity(Gravity.CENTER);c.addView(name,new LinearLayout.LayoutParams(-1,dp(28)));
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(104),1);r.addView(c,p);c.setOnClickListener(v->action.run());
-        c.setContentDescription(label);
+        c.setContentDescription(label);tactile(c);
     }
     @Override public void onCreate(Bundle b){super.onCreate(b);dark=getPreferences(0).getBoolean("dark",true);wallpaper=getPreferences(0).getString("wallpaper","Ocean");reducedMotion=getPreferences(0).getBoolean("reducedMotion",false);show("Home");}
     @Override protected void onStart(){super.onStart();handler.removeCallbacks(timeTick);timeTick.run();if(page.equals("Clock"))timerTick.run();}
@@ -73,14 +92,60 @@ public final class ShellActivity extends Activity {
         ScrollView sc=new ScrollView(this);sc.setFillViewport(true);content=column();sc.addView(content);root.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
         if(next.equals("Home"))home();else if(next.equals("Notes"))notes();else if(next.equals("Controls"))controls();else if(next.equals("Settings"))settings();else if(next.equals("Calculator"))calculator();
         else if(next.equals("Apps"))apps();else if(next.equals("About"))about();else if(next.equals("Recent"))recents();else if(next.equals("Clock"))clockPage();else if(next.equals("Appearance"))appearance();else if(next.equals("Device"))device();
-        gap(root,8);LinearLayout dock=row();dock.setPadding(dp(6),dp(6),dp(6),dp(6));dock.setBackground(rounded(panel(),28));
-        for(String name:new String[]{"Home","Apps","Notes","Settings"}){TextView t=button(name,()->show(name));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(48),1);p.setMargins(dp(2),0,dp(2),0);dock.addView(t,p);}root.addView(dock);if(!reducedMotion){content.setAlpha(0.75f);content.animate().alpha(1f).setDuration(140).start();}
+        gap(root,8);dock=row();dock.setPadding(dp(6),dp(6),dp(6),dp(6));dock.setBackground(glass(28));
+        for(String name:new String[]{"Home","Apps","Notes","Settings"}){TextView t=button(name,()->show(name));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(48),1);p.setMargins(dp(2),0,dp(2),0);dock.addView(t,p);}root.addView(dock);dock.setContentDescription("Navigation dock. Swipe upward from its bottom edge.");if(!reducedMotion){content.setAlpha(.55f);content.setTranslationY(dp(14));content.setScaleX(.985f);content.setScaleY(.985f);content.animate().alpha(1f).translationY(0).scaleX(1f).scaleY(1f).setDuration(240).setInterpolator(ease).start();}
+    }
+    private GradientDrawable iconBackground(String label){
+        int[] colors;
+        switch(label){
+            case "Notes":colors=new int[]{0xffe0a82e,0xffa86b17};break;
+            case "Calculator":colors=new int[]{0xff596378,0xff242b3a};break;
+            case "Camera":colors=new int[]{0xff687586,0xff303946};break;
+            case "Web":colors=new int[]{0xff38a8f5,0xff2351b8};break;
+            case "Clock":colors=new int[]{0xff5c6172,0xff1c2030};break;
+            case "Themes":colors=new int[]{0xffa46bd8,0xff5540a8};break;
+            default:colors=new int[]{0xff527eaf,0xff283c66};
+        }
+        GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,colors);d.setCornerRadius(dp(21));d.setStroke(dp(1),0x30ffffff);return d;
+    }
+    // A deliberately narrow in-app gesture zone avoids stealing normal scrolls,
+    // keyboard input, or Android's own system navigation.
+    @Override public boolean dispatchTouchEvent(MotionEvent e){
+        int action=e.getActionMasked();
+        if(action==MotionEvent.ACTION_DOWN){
+            touchX=e.getX();touchY=e.getY();
+            int[] location=new int[2];
+            if(dock!=null)dock.getLocationOnScreen(location);
+            edgeGesture=dock!=null && e.getRawY()>=location[1]+dock.getHeight()-dp(16)
+                    && e.getRawY()<=location[1]+dock.getHeight();
+            if(velocity!=null)velocity.recycle();
+            velocity=edgeGesture?android.view.VelocityTracker.obtain():null;
+        }
+        if(velocity!=null)velocity.addMovement(e);
+        if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL){
+            boolean home=false, switcher=false;
+            if(edgeGesture&&action==MotionEvent.ACTION_UP&&velocity!=null){
+                velocity.computeCurrentVelocity(1000);
+                float dy=touchY-e.getY(),dx=e.getX()-touchX;
+                if(dy>dp(64)&&Math.abs(dx)<dy){
+                    switcher=dy>dp(150)&&Math.abs(velocity.getYVelocity())<dp(1000);
+                    home=!switcher;
+                }
+            }
+            if(velocity!=null){velocity.recycle();velocity=null;}
+            edgeGesture=false;
+            if(home||switcher){
+                MotionEvent cancel=MotionEvent.obtain(e);cancel.setAction(MotionEvent.ACTION_CANCEL);super.dispatchTouchEvent(cancel);cancel.recycle();
+                show(switcher?"Recent":"Home");return true;
+            }
+        }
+        return super.dispatchTouchEvent(e);
     }
     private void heading(String s){TextView t=text(s,32);t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);content.addView(t);gap(content,12);}
     private void home(){
         TextView brand=text("A E T H E R",12);content.addView(brand);gap(content,8);
         heading(new SimpleDateFormat("EEEE, MMM d",Locale.getDefault()).format(new Date()));
-        LinearLayout widget=column();widget.setPadding(dp(18),dp(18),dp(18),dp(18));widget.setBackground(rounded(panel(),28));
+        LinearLayout widget=column();widget.setPadding(dp(18),dp(18),dp(18),dp(18));widget.setBackground(glass(28));
         widget.addView(text("Your space",26));widget.addView(text("Lightweight  •  Native Android rendering",13));gap(widget,8);
         BatteryManager bm=(BatteryManager)getSystemService(BATTERY_SERVICE);int battery=bm==null?-1:bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);widget.addView(text(battery>=0&&battery<=100?"Battery  "+battery+"%":"Battery unavailable",17));content.addView(widget);gap(content,22);
         LinearLayout r=row();tile(r,"N","Notes",()->show("Notes"));tile(r,"+","Calculator",()->show("Calculator"));tile(r,"◈","Apps",()->show("Apps"));tile(r,"⚙","Settings",()->show("Settings"));content.addView(r);
@@ -91,7 +156,7 @@ public final class ShellActivity extends Activity {
     private void notes(){heading("Notes");EditText e=new EditText(this);e.setTextColor(fg());e.setGravity(Gravity.TOP);e.setMinLines(9);e.setInputType(131073);e.setText(getPreferences(0).getString("note",""));e.setHint("Write something");e.setHintTextColor(0xff8594aa);e.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int d){}public void onTextChanged(CharSequence s,int a,int b,int c){getPreferences(0).edit().putString("note",s.toString()).apply();}public void afterTextChanged(android.text.Editable x){}});content.addView(e);gap(content,10);content.addView(button("Save note",()->{getPreferences(0).edit().putString("note",e.getText().toString()).apply();Toast.makeText(this,"Saved",Toast.LENGTH_SHORT).show();}));}
     private void controls(){heading("Control centre");content.addView(button(dark?"Light appearance":"Dark appearance",()->{dark=!dark;getPreferences(0).edit().putBoolean("dark",dark).apply();show("Controls");}));gap(content,12);content.addView(button("Internet settings",()->launch(new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS))));gap(content,12);content.addView(button("Bluetooth settings",()->launch(new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))));gap(content,12);content.addView(button("Sound settings",()->launch(new Intent(android.provider.Settings.ACTION_SOUND_SETTINGS))));gap(content,12);content.addView(text("Window brightness",16));SeekBar s=new SeekBar(this);s.setMax(100);float b=getWindow().getAttributes().screenBrightness;s.setProgress(b<0?50:Math.round(b*100));s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar x,int p,boolean u){if(u){WindowManager.LayoutParams a=getWindow().getAttributes();a.screenBrightness=Math.max(.03f,p/100f);getWindow().setAttributes(a);}}public void onStartTrackingTouch(SeekBar x){}public void onStopTrackingTouch(SeekBar x){}});content.addView(s);}
     private void settings(){heading("Settings");content.addView(button("Appearance",()->show("Appearance")));gap(content,12);content.addView(button("Device information",()->show("Device")));gap(content,12);content.addView(button("Controls",()->show("Controls")));gap(content,12);content.addView(button("Android system settings",()->launch(new Intent(android.provider.Settings.ACTION_SETTINGS))));gap(content,12);content.addView(button("About AetherOS",()->show("About")));gap(content,12);content.addView(button("Return to HyperOS",()->finish()));}
-    private void about(){heading("AetherOS");content.addView(text("0.2 prototype\nAndroid-hosted workspace\nIndependent interface, no Apple firmware.\nNot a separate kernel or iOS runtime.",17));}
+    private void about(){heading("AetherOS");content.addView(text("0.3 prototype\nAndroid-hosted workspace\nIndependent interface, no Apple firmware.\nNot a separate kernel or iOS runtime.",17));}
     private void apps(){
         heading("App library");
         EditText search=new EditText(this);search.setSingleLine(true);search.setTextColor(fg());search.setHint("Search apps");search.setHintTextColor(0xff8594aa);content.addView(search);
