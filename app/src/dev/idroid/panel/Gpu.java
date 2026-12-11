@@ -75,7 +75,9 @@ final class Gpu {
                 cmd.add(host.getPath());
                 cmd.addAll(driver(c, turnip));
                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
-                if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
+                // Detailed per-call GPU instrumentation is opt-in on the performance build.
+                if (!flags.isEmpty()) cmd.addAll(flags);
+                else if (new File(home, "gpu-verbose").exists()) cmd.add("-v");
                 Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so", SOCKET);
                 long from = log.length();
                 Process p = launch(cmd, dir, log);
